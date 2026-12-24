@@ -1,4 +1,4 @@
-FROM python:3.10-slim
+FROM python:3.14-slim
 
 ARG SRV_NAME=ebiodiv
 ARG SRV_GID=10977

@@ -6,6 +6,8 @@ This backend saves the occurrence relations including when the user has not made
  
 # How to run
 
+Python 3.11 or later is required.
+
 ```
 pip install -e .
 ebiodiv-backend --production  # or python -m ebiodiv --production
@@ -38,6 +40,13 @@ optional arguments:
   --production          Run in production mode
   --profile PROFILE_FILENAME
                         Run cProfile in developpment mode and record the a .prof file
+```
+
+## tests
+
+```
+pip install -r requirements-dev.txt
+python -m pytest
 ```
 
 ## debug
