@@ -1,6 +1,6 @@
 import logging
 import hashlib
-import orjson
+import msgspec
 from typing import Dict, List, Optional, Any
 
 from ebiodiv import server, storage
@@ -53,7 +53,7 @@ def main():
         r = session.query(storage.Occurrence).where(storage.Occurrence.id.in_(occurrenceIdSubSet)).all()
         for occ in r:
             occ: storage.Occurrence = occ
-            occurrences[str(occ.id)] = orjson.loads(occ.data)
+            occurrences[str(occ.id)] = msgspec.json.decode(occ.data)
             
     results = {
         'events': events,
@@ -61,7 +61,7 @@ def main():
     }
 
     with  open('output.json', 'wb') as f:
-        f.write(orjson.dumps(results))
+        f.write(msgspec.json.encode(results))
 
 
 if __name__ == '__main__':

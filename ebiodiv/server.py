@@ -1,4 +1,5 @@
 import os
+import signal
 import sys
 import configparser
 import logging
@@ -14,12 +15,16 @@ import uvicorn
 import uvicorn.config
 from uvicorn.importer import import_from_string
 
-try:
+from . import storage
+
+if sys.platform != 'win32':
+    # No "except ImportError" here: a missing module must stop the server,
+    # not make it silently run without gunicorn.
     import gunicorn
     import gunicorn.app.base
-    import uvicorn.workers
+    import uvicorn_worker
     from gunicorn.glogging import Logger
-except ImportError:
+else:
     # gunicorn doesn't work on Windows
     gunicorn = None
 
@@ -62,6 +67,8 @@ def parse_args(app_name = ""):
 
 ARGS = parse_args()
 CONFIG = read_config()
+# without the trailing slash: uvicorn puts it in front of the path
+ROOT_PATH = CONFIG["server"]["root_path"].rstrip("/")
 
 ## LOGGING
 
@@ -106,15 +113,16 @@ def configure_logging():
     )
 
 
-def configure_app(app):
-    app.on_event("startup")(configure_logging)
-
-
 ## RUN GUNICORN (production)
 
 if gunicorn:
-    class UvicornWorker(uvicorn.workers.UvicornWorker):
-        CONFIG_KWARGS = {"root_path": CONFIG["server"]["root_path"] }
+    class UvicornWorker(uvicorn_worker.UvicornWorker):
+        CONFIG_KWARGS = {"root_path": ROOT_PATH}
+
+        def _install_sigquit_handler(self):
+            # Keep the default action. The handler of uvicorn-worker does not stop
+            # uvicorn: SIGINT on the gunicorn master would wait for 30 seconds.
+            pass
 
     class StubbedGunicornLogger(Logger):
         def setup(self, cfg):
@@ -123,8 +131,9 @@ if gunicorn:
             self.access_logger = logging.getLogger("gunicorn.access")
             self.error_logger.setLevel("INFO")
             self.access_logger.setLevel("INFO")
-            self.access_logger.addHandler(logging.root.handlers[0])
-            self.error_logger.addHandler(logging.root.handlers[0])
+            # not addHandler: gunicorn calls setup again on each reload (SIGHUP)
+            self.access_logger.handlers = [logging.root.handlers[0]]
+            self.error_logger.handlers = [logging.root.handlers[0]]
             self.error_logger.propagate = False
             self.access_logger.propagate = False
 
@@ -155,7 +164,10 @@ if gunicorn:
             "default_proc_name": config.get("default_proc_name", "gunicorn"),
             "keyfile": config.get("ssl_keyfile"),
             "certfile": config.get("ssl_certfile"),
+            "control_socket_disable": True,
         }
+        # create the tables before the workers start: they would all try to do it
+        storage.initialize(CONFIG["database"]["url"])
         StandaloneApplication(app_name, options).run()
 
 
@@ -165,6 +177,8 @@ if gunicorn:
 def profile_context(profile_filename):
     logger = logging.getLogger(__name__)
     logger.warning('Start profiling, the reload option is disabled')
+    # uvicorn raises SIGTERM again once stopped: exit normally to write the profile
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
     pr = cProfile.Profile()
     pr.enable()
     try:
@@ -208,7 +222,7 @@ def run_uvicorn(config, app_name, args):
     uvicorn_kwargs = dict(
         host=config["host"],
         port=int(config["port"]),
-        root_path=config["root_path"],
+        root_path=ROOT_PATH,
         log_level="debug",
         log_config=uvicorn_logging_config,
         access_log=True,

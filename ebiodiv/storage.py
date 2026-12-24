@@ -1,7 +1,7 @@
 from sqlalchemy import create_engine
-from sqlalchemy.ext.declarative import declarative_base
-from sqlalchemy.orm import sessionmaker, Session, relationship
+from sqlalchemy.orm import declarative_base, sessionmaker, Session, relationship
 from sqlalchemy import Column, String, Text, Integer, Time, Boolean, ForeignKey, JSON
+from sqlalchemy.pool import NullPool
 from sqlalchemy.sql import func
 
 
@@ -73,7 +73,10 @@ def initialize(url):
     global _SessionLocal
     # check_same_thread only for sqlite :
     # https://fastapi.tiangolo.com/tutorial/sql-databases/?h=session#note
-    engine = create_engine(url, connect_args={"check_same_thread": False})
+    # NullPool: one connection per session, as SQLAlchemy 1.4 did for SQLite files.
+    # The endpoints are "async def" with blocking calls: waiting for a connection of
+    # a full pool would block the event loop, and so the requests that hold them.
+    engine = create_engine(url, connect_args={"check_same_thread": False}, poolclass=NullPool)
     Base.metadata.create_all(engine)
     _SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 
@@ -84,10 +87,13 @@ def schema_graph_write():
     from . import server
 
     database_url = server.CONFIG['database']['url']
-    initialize(server.CONFIG['database']['url'])
+    initialize(database_url)
 
-    # create the pydot graph object by autoloading all tables via a bound metadata object
-    graph = create_schema_graph(metadata=MetaData(database_url),
+    # create the pydot graph object by autoloading all tables from the database
+    engine = create_engine(database_url)
+    metadata = MetaData()
+    metadata.reflect(engine)
+    graph = create_schema_graph(engine, metadata=metadata,
         show_datatypes=True, # The image would get nasty big if we'd show the datatypes
         show_indexes=True, # ditto for indexes
         concentrate=False # Don't try to join the relation lines together

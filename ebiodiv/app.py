@@ -1,12 +1,13 @@
 import logging
 import hashlib
-import orjson
+from contextlib import asynccontextmanager
 from typing import Dict, List, Optional, Any
 
+import msgspec
 from fastapi import Body, FastAPI, Request, Query, Depends
 from fastapi.middleware.gzip import GZipMiddleware
-from fastapi.responses import ORJSONResponse
-from pydantic import BaseModel
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel, ConfigDict
 from starlette.middleware.cors import CORSMiddleware
 
 from . import server, storage
@@ -16,12 +17,20 @@ logger = logging.getLogger(__name__)
 CONFIG = server.CONFIG
 
 
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    storage.initialize(CONFIG['database']['url'])
+    server.configure_logging()
+    yield
+
+
 app = FastAPI(
     title="eBioDiv - SIB server",
     version="3.0.0",
     docs_url="/",
     redoc_url=None,
-    default_response_class=ORJSONResponse,
+    lifespan=lifespan,
+    strict_content_type=False,  # accept JSON sent without a Content-Type
     swagger_ui_parameters={"syntaxHighlight": False},
     description="""
 <p>Store occurrence relations of ebiodiv.org</p>
@@ -40,17 +49,12 @@ def get_db() -> storage.Session:
         db.close()
 
 
-@app.on_event("startup")
-async def startup_event():
-    storage.initialize(CONFIG['database']['url'])
-
-
 async def catch_exceptions_middleware(request: Request, call_next):
     try:
         return await call_next(request)
     except Exception as exc:
         logger.exception("Exception")
-        return ORJSONResponse(
+        return JSONResponse(
             status_code=500,
             content={
                 "error": exc.__class__.__module__ + "." + exc.__class__.__name__,
@@ -74,21 +78,24 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-server.configure_app(app)
-
 
 class OcurrenceRelation(BaseModel):
     occurrence: Dict[str, Any]
-    decision: Optional[bool]
+    decision: Optional[bool] = None
     is_new_decision: bool
 
 
 class User(BaseModel):
+    # accept numbers for text fields, as pydantic 1 did
+    model_config = ConfigDict(coerce_numbers_to_str=True)
+
     name: str
-    orcid: Optional[str]
+    orcid: Optional[str] = None
 
 
 class OccurrenceRelationsModel(BaseModel):
+    model_config = ConfigDict(coerce_numbers_to_str=True)
+
     institutionKey: str 
     datasetKey:str
     user: User
@@ -113,7 +120,10 @@ def get_hash(b: bytes):
 
 def get_occurrence(session: storage.Session, occurrence: Dict[str, Any]) -> storage.Occurrence:
     key = occurrence['key']
-    data = orjson.dumps(occurrence)
+    # The hash finds the occurrences already stored: it depends on the exact bytes.
+    # msgspec writes the same ones as orjson, used until 2026. The json module does
+    # not (0.00001 becomes 1e-05).
+    data = msgspec.json.encode(occurrence)
     dataHash = get_hash(data)
     occurrenceObj = session.query(storage.Occurrence).where(storage.Occurrence.dataHash==dataHash).scalar()
     if occurrenceObj is None:
@@ -156,14 +166,14 @@ async def occurrenceRelations(data: OccurrenceRelationsModel, session: storage.S
 
 @app.post('/occurrences')
 async def occurrences(
-    occurrenceIds: Optional[List[int]],
+    occurrenceIds: List[int],
     session: storage.Session = Depends(get_db)
 ):
     occurrences = {}
     r = session.query(storage.Occurrence).where(storage.Occurrence.id.in_(occurrenceIds)).all()
     for occ in r:
         occ: storage.Occurrence = occ
-        occurrences[occ.id] = orjson.loads(occ.data)
+        occurrences[occ.id] = msgspec.json.decode(occ.data)
     return occurrences
 
 
@@ -227,7 +237,7 @@ async def events(
         r = session.query(storage.Occurrence).where(storage.Occurrence.id.in_(occurrenceIdSet)).all()
         for occ in r:
             occ: storage.Occurrence = occ
-            occurrences[occ.id] = orjson.loads(occ.data)
+            occurrences[occ.id] = msgspec.json.decode(occ.data)
         results['occurrences'] = occurrences
 
     return results
